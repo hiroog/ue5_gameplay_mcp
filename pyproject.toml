@@ -1,0 +1,20 @@
+[project]
+name = "ue5-gameplay-mcp"
+version = "0.1.0"
+description = "MCP server that plays a running UE5 game over TCP (RemoteConsole2 + RemoteCapture)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=2.0.0",
+    "pillow>=11.0.0",
+]
+
+[project.scripts]
+ue5-gameplay-mcp = "ue5_gameplay_mcp.__main__:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["ue5_gameplay_mcp"]

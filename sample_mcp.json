@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+      "ue5gameplay": {
+        "command": "uv",
+        "args": [
+          "run",
+          "--directory", "<PATH>/ue5_gameplay_mcp",
+          "-m", "ue5_gameplay_mcp"
+        ]
+      }
+  }
+}
