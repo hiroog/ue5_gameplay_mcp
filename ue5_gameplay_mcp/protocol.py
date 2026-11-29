@@ -32,6 +32,15 @@ CMD_UI_FOCUS = 517
 CMD_GET_LEVEL_NAME = 518
 CMD_GET_CONSOLE_VAR = 519
 CMD_GET_GAME_STATE = 520
+CMD_SET_PAUSE = 521
+CMD_ADVANCE = 522
+
+PAUSE_RESUME = 0
+PAUSE_HOLD = 1
+PAUSE_QUERY = 2
+
+# The game reads a request payload into a 512 byte buffer.
+MAX_PAYLOAD = 511
 
 # --- keyboard / mouse actions -------------------------------------------------
 

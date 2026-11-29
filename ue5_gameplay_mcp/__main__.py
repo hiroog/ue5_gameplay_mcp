@@ -30,6 +30,8 @@ def build_parser():
                         help='spacing of the normalized grid overlay (default: %(default)s)')
     parser.add_argument('--connect-timeout', type=float, default=5.0,
                         help='seconds to wait when dialling the game (default: %(default)s)')
+    parser.add_argument('--auto-pause', action='store_true',
+                        help='keep the game paused between tool calls (lockstep)')
     parser.add_argument('--transport', choices=['stdio', 'streamable-http'], default='stdio',
                         help='MCP transport (default: %(default)s)')
     parser.add_argument('--mcp-host', default='127.0.0.1',
@@ -51,6 +53,7 @@ def main(argv=None):
         max_size=args.max_size,
         grid_step=args.grid_step,
         connect_timeout=args.connect_timeout,
+        auto_pause=args.auto_pause,
     )
     server_module.configure(session)
 
@@ -59,13 +62,19 @@ def main(argv=None):
 
     # The game may not be up yet; tools connect on demand, so a failure here is
     # only worth a note on stderr. stdout belongs to the MCP stdio transport.
-    try:
-        session.connect()
-        print('ue5-gameplay-mcp: connected to %s (console %d, capture %d)'
-              % (args.host, args.console_port, args.capture_port), file=sys.stderr)
-    except Exception as exc:
-        print('ue5-gameplay-mcp: game not reachable yet (%s); '
-              'tools will connect on first use' % exc, file=sys.stderr)
+    # With auto-pause, dialling now would freeze the game before anyone asked
+    # for anything, so wait for the first tool call.
+    if args.auto_pause:
+        print('ue5-gameplay-mcp: auto-pause on, connecting at the first tool call',
+              file=sys.stderr)
+    else:
+        try:
+            session.connect()
+            print('ue5-gameplay-mcp: connected to %s (console %d, capture %d)'
+                  % (args.host, args.console_port, args.capture_port), file=sys.stderr)
+        except Exception as exc:
+            print('ue5-gameplay-mcp: game not reachable yet (%s); '
+                  'tools will connect on first use' % exc, file=sys.stderr)
 
     try:
         if args.transport == 'streamable-http':
