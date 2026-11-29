@@ -45,6 +45,14 @@ How to play well here:
 * Sticks use UE conventions: ly/ry +1 is forward/up.
 * `hold=True` leaves input applied after the call, so the character keeps moving
   while you think. Call `game_reset_input` to stop.
+* Lockstep (`game_pause`, or the server's --auto-pause option) keeps the game
+  frozen between your calls, so thinking costs no game time. Actions then run
+  the game for exactly their `duration` in game seconds and freeze it again, so
+  time_scale is not needed for precision. Use `game_advance` to wait (for an
+  animation, a loading screen, an enemy to approach) and `game_resume` to let
+  the game run freely again. `hold=True` input stays applied across advances.
+* Playing in the editor (PIE), pad and key input goes to whatever has focus.
+  If it seems ignored, call `game_ui_focus(mode="game")` once.
 """
 
 mcp = MCPServer(
@@ -131,6 +139,50 @@ async def game_reset_input() -> str:
     session = _require_session()
     report = await _run(session.reset_input)
     return _dump(report)
+
+
+# -- pause / lockstep ----------------------------------------------------------
+
+
+@mcp.tool()
+async def game_pause() -> str:
+    """Freeze the game and enter lockstep.
+
+    The game then only runs while an action or game_advance moves it forward.
+    The game's own pause state is respected: if its menu has paused it, that
+    pause is never cleared from here.
+    """
+    session = _require_session()
+    report = await _run(session.pause)
+    return _dump(report)
+
+
+@mcp.tool()
+async def game_resume() -> str:
+    """Leave lockstep and let the game run in real time again."""
+    session = _require_session()
+    report = await _run(session.resume)
+    return _dump(report)
+
+
+@mcp.tool(structured_output=False)
+async def game_advance(
+    seconds: float = 0.5,
+    frames: int = 0,
+    observe: bool = True,
+    show_ui: bool = True,
+    max_size: int | None = None,
+    state: bool = False,
+) -> list[Any]:
+    """Let the game run for `seconds` of game time, or `frames` frames, then
+    freeze it again and observe.
+
+    This is how to wait while in lockstep; it enters lockstep if not already
+    there. Held input (hold=True) stays applied. `frames` wins over `seconds`.
+    """
+    session = _require_session()
+    result = await _run(session.advance, seconds=seconds, frames=frames)
+    return await _observe_after(session, result, observe, False, show_ui, max_size, state)
 
 
 # -- observation ---------------------------------------------------------------

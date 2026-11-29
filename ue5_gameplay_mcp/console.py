@@ -202,15 +202,36 @@ class ConsoleClient:
         payload = P.CONTROLLER.pack(*sticks, buttons)
         self.send(P.CMD_CONTROLLER, payload)
 
-    def send_key(self, key_code, action, char_code=None):
+    @staticmethod
+    def key_event(key_code, action, char_code=None):
+        """(param0, param1) of a keyboard event."""
         if char_code is None:
             char_code = key_code
-        self.send(P.CMD_KEYBOARD, b'', action, ((char_code & 0xFFFF) << 16) | (key_code & 0xFFFF))
+        return action, ((char_code & 0xFFFF) << 16) | (key_code & 0xFFFF)
+
+    @staticmethod
+    def mouse_event(button, action, cursor_x=0, cursor_y=0):
+        """(param0, param1) of a mouse event."""
+        return (((button & 0xFF) << 8) | (action & 0xFF),
+                ((int(cursor_y) & 0xFFFF) << 16) | (int(cursor_x) & 0xFFFF))
+
+    def send_key(self, key_code, action, char_code=None):
+        param0, param1 = self.key_event(key_code, action, char_code)
+        self.send(P.CMD_KEYBOARD, b'', param0, param1)
 
     def send_mouse(self, button, action, cursor_x=0, cursor_y=0):
-        param0 = ((button & 0xFF) << 8) | (action & 0xFF)
-        param1 = ((int(cursor_y) & 0xFFFF) << 16) | (int(cursor_x) & 0xFFFF)
+        param0, param1 = self.mouse_event(button, action, cursor_x, cursor_y)
         self.send(P.CMD_MOUSE, b'', param0, param1)
+
+    # -- pause / advance -------------------------------------------------------
+
+    def set_pause(self, mode, timeout=None):
+        return self.request(P.CMD_SET_PAUSE, mode, timeout=timeout)
+
+    def advance(self, options_json, timeout=None):
+        if len(options_json.encode('utf-8')) > P.MAX_PAYLOAD:
+            raise ConsoleError('advance request is too long for the game to read')
+        return self.request(P.CMD_ADVANCE, 0, options_json, timeout=timeout)
 
     # -- game access API -------------------------------------------------------
 

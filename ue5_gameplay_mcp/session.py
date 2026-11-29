@@ -14,6 +14,9 @@ from .console import ConsoleClient, ConsoleError
 
 NEUTRAL_STICKS = {name: 0.0 for name in P.STICK_SLOTS}
 
+# Longest single advance the game accepts, in game seconds.
+MAX_ADVANCE = 60.0
+
 
 class SessionError(Exception):
     """Something the caller can act on: not connected, bad argument, timeout."""
@@ -22,7 +25,7 @@ class SessionError(Exception):
 class GameSession:
     def __init__(self, host='127.0.0.1', console_port=P.DEFAULT_PORT, capture_port=10102,
                  image_format='jpeg', quality=80, max_size=1280, grid_step=0.1,
-                 connect_timeout=5.0):
+                 connect_timeout=5.0, auto_pause=False):
         self.host = host
         self.console = ConsoleClient(host=host, port=console_port,
                                      connect_timeout=connect_timeout)
@@ -42,6 +45,11 @@ class GameSession:
         self._time_scale = 1.0
         self._console_mode = None
 
+        # Lockstep: the game stays paused between calls and only runs when an
+        # action advances it.
+        self.auto_pause = auto_pause
+        self._lockstep = False
+
     # -- lifecycle -------------------------------------------------------------
 
     @property
@@ -60,6 +68,9 @@ class GameSession:
             self._log_cursor = self.console.log_cursor
             self._last_frame = None
             self._console_mode = None
+            self._lockstep = False
+            if self.auto_pause:
+                self._hold()
             return self.status()
 
     def close(self):
@@ -69,8 +80,11 @@ class GameSession:
                     self._held_buttons = 0
                     self._held_sticks = dict(NEUTRAL_STICKS)
                     self._push_controller()
+                    if self._lockstep:
+                        self.console.send(P.CMD_SET_PAUSE, b'', P.PAUSE_RESUME, 0)
                 except ConsoleError:
                     pass
+            self._lockstep = False
             self.console.close()
             self.capture.close()
 
@@ -90,7 +104,13 @@ class GameSession:
                 'time_scale': self._time_scale,
                 'log_cursor': self._log_cursor,
                 'console_executor': self._console_mode,
+                'lockstep': self._lockstep,
             }
+            if self._lockstep:
+                try:
+                    info['pause'] = self._pause_request(P.PAUSE_QUERY)
+                except SessionError as exc:
+                    info['pause_error'] = str(exc)
             if self.console.last_error:
                 info['receiver_error'] = self.console.last_error
             if self.capture._native:
@@ -105,18 +125,100 @@ class GameSession:
                     info['level_error'] = str(exc)
             return info
 
+    # -- pause / lockstep ------------------------------------------------------
+
+    @staticmethod
+    def _parse_pause_reply(text):
+        reply = json.loads(text)
+        if 'error' in reply:
+            raise SessionError('the game could not pause or advance: %s' % reply['error'])
+        return reply
+
+    def _pause_request(self, mode):
+        try:
+            return self._parse_pause_reply(self.console.set_pause(mode, timeout=5.0))
+        except ConsoleError as exc:
+            raise SessionError(
+                '%s -- pausing needs CMD_SET_PAUSE / CMD_ADVANCE support in '
+                'RemoteConsole2; rebuild the project with the updated plugin.' % exc) from exc
+
+    def _hold(self):
+        reply = self._pause_request(P.PAUSE_HOLD)
+        self._lockstep = True
+        return reply
+
+    def pause(self):
+        """Enter lockstep: freeze the game until something advances it."""
+        with self._lock:
+            self.require_connection()
+            return self._hold()
+
+    def resume(self):
+        """Leave lockstep and let the game run on its own."""
+        with self._lock:
+            self.require_connection()
+            reply = self._pause_request(P.PAUSE_RESUME)
+            self._lockstep = False
+            return reply
+
+    def _advance(self, seconds=0.0, frames=0, end_buttons=None, end_sticks=None,
+                 events=()):
+        """Run the game for a while and hold it again.
+
+        The end state (pad and/or key events) is applied by the game itself after
+        the time is up, followed by one frame for it to take effect, so the
+        timing does not depend on the network.
+        """
+        if seconds > MAX_ADVANCE:
+            raise SessionError('cannot advance more than %g seconds at once' % MAX_ADVANCE)
+        if frames <= 0 and seconds <= 0:
+            frames = 1
+        options = {'frames': int(frames)} if frames > 0 else {'seconds': round(seconds, 4)}
+        end = {}
+        if end_buttons is not None:
+            sticks = [((value + 0x8000) & 0xFFFF) - 0x8000
+                      for value in self._wire_sticks(end_sticks)]
+            end['pad'] = sticks + [end_buttons]
+        if events:
+            end['ev'] = [list(event) for event in events]
+        if end:
+            options['end'] = end
+        # Generous: slow motion stretches game seconds into many real ones.
+        timeout = 15.0 + (frames / 10.0 if frames > 0 else seconds * 22.0)
+        try:
+            text = self.console.advance(json.dumps(options, separators=(',', ':')),
+                                        timeout=timeout)
+        except ConsoleError as exc:
+            raise SessionError('advance failed: %s' % exc) from exc
+        return self._parse_pause_reply(text)
+
+    def advance(self, seconds=0.0, frames=0):
+        """Let game time pass with the current held input, then pause again."""
+        with self._lock:
+            self.require_connection()
+            if not self._lockstep:
+                self._hold()
+            return self._advance(seconds=float(seconds), frames=int(frames))
+
+    def _settle(self, frames=2):
+        """In lockstep, give input just sent a couple of frames to register."""
+        if self._lockstep:
+            self._advance(frames=frames)
+
     # -- controller ------------------------------------------------------------
 
     @staticmethod
     def _decode_buttons(bits):
         return sorted(name for name, bit in P.PAD_BUTTONS.items() if bits & bit)
 
+    def _wire_sticks(self, sticks):
+        return [P.analog_value(sticks.get(name, 0.0), name in P.STICK_INVERTED)
+                for name in P.STICK_SLOTS]
+
     def _push_controller(self, buttons=None, sticks=None):
         buttons = self._held_buttons if buttons is None else buttons
         sticks = self._held_sticks if sticks is None else sticks
-        wire = [P.analog_value(sticks.get(name, 0.0), name in P.STICK_INVERTED)
-                for name in P.STICK_SLOTS]
-        self.console.send_controller(wire, buttons)
+        self.console.send_controller(self._wire_sticks(sticks), buttons)
 
     def reset_input(self):
         """Release every button, centre every stick, lift every mouse button."""
@@ -127,6 +229,7 @@ class GameSession:
             self._push_controller()
             for button in P.MOUSE_BUTTONS.values():
                 self.console.send_mouse(button, P.MOUSE_UP)
+            self._settle()
             return {'held_buttons': [], 'held_sticks': {}}
 
     def pad(self, buttons=(), sticks=None, duration=0.2, hold=False):
@@ -150,22 +253,35 @@ class GameSession:
                 self._held_buttons = merged_buttons
                 self._held_sticks = merged_sticks
                 self._push_controller()
-                if duration > 0:
+                report = {'held': True,
+                          'buttons': self._decode_buttons(merged_buttons),
+                          'sticks': {k: v for k, v in merged_sticks.items() if v}}
+                if self._lockstep:
+                    report['advance'] = self._advance(seconds=duration)
+                elif duration > 0:
                     time.sleep(duration)
-                return {'held': True,
-                        'buttons': self._decode_buttons(merged_buttons),
-                        'sticks': {k: v for k, v in merged_sticks.items() if v}}
+                return report
 
+            report = {'held': False,
+                      'buttons': self._decode_buttons(merged_buttons),
+                      'sticks': {k: v for k, v in merged_sticks.items() if v}}
             self._push_controller(merged_buttons, merged_sticks)
+            if self._lockstep:
+                try:
+                    report['advance'] = self._advance(
+                        seconds=duration, end_buttons=self._held_buttons,
+                        end_sticks=self._held_sticks)
+                except SessionError:
+                    self._push_controller()
+                    raise
+                return report
             try:
                 if duration > 0:
                     time.sleep(duration)
             finally:
                 # Always fall back to whatever was being held before this call.
                 self._push_controller()
-            return {'held': False,
-                    'buttons': self._decode_buttons(merged_buttons),
-                    'sticks': {k: v for k, v in merged_sticks.items() if v}}
+            return report
 
     def pad_sequence(self, steps):
         """Run several pad states back to back inside one round trip."""
@@ -180,7 +296,10 @@ class GameSession:
                 ))
                 gap = float(step.get('gap', 0.0))
                 if gap > 0:
-                    time.sleep(gap)
+                    if self._lockstep:
+                        self._advance(seconds=gap)
+                    else:
+                        time.sleep(gap)
         return applied
 
     # -- keyboard / mouse ------------------------------------------------------
@@ -190,6 +309,10 @@ class GameSession:
             self.require_connection()
             code = P.keycode(key_name)
             self.console.send_key(code, P.KEY_DOWN)
+            if self._lockstep:
+                advance = self._advance(seconds=duration,
+                                        events=[self.console.key_event(code, P.KEY_UP)])
+                return {'key': key_name, 'code': code, 'advance': advance}
             try:
                 if duration > 0:
                     time.sleep(duration)
@@ -221,6 +344,16 @@ class GameSession:
             else:
                 px = py = 0
 
+            if action == 'click' and self._lockstep:
+                if x is not None and y is not None:
+                    self.console.send_mouse(code, P.MOUSE_SETPOS, px, py)
+                    self._advance(frames=1)
+                self.console.send_mouse(code, P.MOUSE_DOWN, px, py)
+                result['advance'] = self._advance(
+                    seconds=duration,
+                    events=[self.console.mouse_event(code, P.MOUSE_UP, px, py)])
+                return result
+
             if action == 'move':
                 self.console.send_mouse(code, P.MOUSE_MOVE, px, py)
             elif action == 'setpos':
@@ -230,7 +363,10 @@ class GameSession:
             elif action in ('click', 'down', 'up', 'double'):
                 if x is not None and y is not None:
                     self.console.send_mouse(code, P.MOUSE_SETPOS, px, py)
-                    time.sleep(0.03)
+                    if self._lockstep:
+                        self._advance(frames=1)
+                    else:
+                        time.sleep(0.03)
                 if action == 'double':
                     self.console.send_mouse(code, P.MOUSE_DCLICK, px, py)
                 elif action == 'down':
@@ -247,6 +383,7 @@ class GameSession:
             else:
                 raise SessionError('unknown mouse action %r (move, setpos, click, '
                                    'down, up, double, wheel)' % action)
+            self._settle()
             return result
 
     # -- console ---------------------------------------------------------------
@@ -386,6 +523,8 @@ class GameSession:
                 self._log_cursor = delta['next_index']
                 report['log'] = delta
 
+            if self._lockstep:
+                report['lockstep'] = True
             report['held_buttons'] = self._decode_buttons(self._held_buttons)
             held_sticks = {k: v for k, v in self._held_sticks.items() if v}
             if held_sticks:
@@ -408,6 +547,17 @@ class GameSession:
         with self._lock:
             self.require_connection()
             cursor = self._log_cursor
+            if self._lockstep:
+                # Nothing gets logged by a frozen game, so run it in slices. The
+                # timeout counts game seconds here.
+                elapsed = 0.0
+                while True:
+                    match = self.console.wait_for_log(pattern, timeout=0.05,
+                                                      from_index=cursor)
+                    if match is not None or elapsed >= timeout:
+                        return {'pattern': pattern, 'matched': match is not None,
+                                'line': match, 'game_seconds': round(elapsed, 3)}
+                    elapsed += self._advance(seconds=0.1)['advanced_seconds'] or 0.1
         match = self.console.wait_for_log(pattern, timeout=timeout, from_index=cursor)
         return {'pattern': pattern, 'matched': match is not None, 'line': match}
 
@@ -437,6 +587,7 @@ class GameSession:
                 raise SessionError('unknown ui action %r (%s)'
                                    % (action, ', '.join(P.UI_BUTTON_ACTIONS)))
             self.console.ui_button(widget_name, P.UI_BUTTON_ACTIONS[key])
+            self._settle()
             return {'widget': widget_name, 'action': key}
 
     def ui_focus(self, mode='game', widget_name=None):
