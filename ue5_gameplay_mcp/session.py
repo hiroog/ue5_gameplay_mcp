@@ -574,9 +574,9 @@ class GameSession:
                 text = self.console.ui_dump(P.UI_DUMP_MODES[key], timeout=timeout)
             except ConsoleError as exc:
                 raise SessionError(
-                    '%s -- the widget tree is only visible for widgets registered through '
-                    'UMG; games with custom Slate UI will not answer. Fall back to '
-                    'game_observe(grid=True) plus game_mouse, or pad navigation.' % exc) from exc
+                    '%s -- the RemoteConsole2 plugin may predate replies to ui_dump. Fall '
+                    'back to game_observe(grid=True) plus game_mouse, or pad navigation.'
+                    % exc) from exc
             return {'mode': key, 'tree': text}
 
     def ui_click(self, widget_name, action='click'):

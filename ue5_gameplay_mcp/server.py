@@ -427,7 +427,7 @@ async def game_ui_dump(mode: str = 'button') -> str:
     """Dump the UMG widget tree. mode: all, button, debug.
 
     Only sees widgets registered through UMG. A game with custom Slate UI will
-    come back empty or error -- that is expected, fall back to the pad or to
+    come back empty -- that is expected, fall back to the pad or to
     game_observe(grid=True) plus game_mouse.
     """
     session = _require_session()

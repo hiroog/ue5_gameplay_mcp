@@ -42,6 +42,18 @@ def main():
     session.connect()
     session.advance(seconds=1.0)  # let the pawn settle
 
+    print('-- custom state')
+    custom = session.game_state(radius=100000, max_actors=0, actors=False)['custom']
+    check('the player pawn reports its state',
+          any('jump_started' in v for k, v in custom.items() if k.startswith('TestCharacter')))
+    check('a hidden actor (game mode) reports its state',
+          any('timer_seconds' in v for k, v in custom.items() if k.startswith('TestGameMode')))
+    actors = session.game_state(radius=100000, max_actors=100)['actors']
+    check('neither is added to the actor list',
+          not any(a['class'] in ('TestCharacter', 'TestGameMode') for a in actors))
+    check('ui_dump answers with no widgets', session.ui_dump(mode='button')['tree'] == '')
+
+
     print('-- frozen between calls')
     a = probe(session)
     time.sleep(2.0)
@@ -138,6 +150,8 @@ def main():
     later = probe(session)
     check('the game\'s pause is left in place by advance',
           later['menu_open'] and later['paused'] and later['time'] == opened['time'])
+    tree = session.ui_dump(mode='button')['tree']
+    check('ui_dump lists the menu button', 'ResumeButton (Button)' in tree, repr(tree))
     session.ui_click('ResumeButton')
     closed = probe(session)
     check('menu button closes it', not closed['menu_open'])
